@@ -1,10 +1,3 @@
-
-from typing import Any
-
-from src.embeddings.embedding_model import EmbeddingGenerator
-from src.vectorstore.faiss_store import FAISSVectorStore
-
-
 class ContractRetriever:
     """
     Retrieve relevant contract chunks using semantic similarity.
@@ -12,95 +5,44 @@ class ContractRetriever:
 
     def __init__(
         self,
-        embedding_generator: EmbeddingGenerator,
-        vector_store: FAISSVectorStore
+        embedding_generator,
+        vector_store,
+        relevance_threshold=0.20
     ):
         self.embedding_generator = embedding_generator
         self.vector_store = vector_store
+        self.relevance_threshold = relevance_threshold
 
-    def retrieve(
-        self,
-        query: str,
-        top_k: int = 5
-    ) -> list[dict[str, Any]]:
-        """
-        Convert a user question into an embedding
-        and retrieve the most relevant contract chunks.
-        """
+    def retrieve(self, query: str, top_k: int = 5):
 
         if not isinstance(query, str):
             raise TypeError("Query must be a string.")
 
-        query = query.strip()
-
-        if not query:
+        if not query.strip():
             raise ValueError("Query cannot be empty.")
 
-        if top_k <= 0:
-            raise ValueError("top_k must be greater than zero.")
+        if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:
+            raise ValueError("top_k must be a positive integer.")
 
-        # Convert the question into an embedding.
-        query_chunks = [
-            {
-                "chunk_id": -1,
-                "text": query
-            }
-        ]
+        # Convert query into the dictionary format expected
+        # by EmbeddingGenerator.
+        query_data = [{"text": query.strip()}]
 
-        query_embedding = (
-            self.embedding_generator.generate_embeddings(
-                query_chunks
-            )
+        query_embedding = self.embedding_generator.generate_embeddings(
+            query_data
         )
 
-        # Retrieve relevant chunks from FAISS.
+        # Retrieve similar contract chunks.
         results = self.vector_store.search(
             query_embedding[0],
             top_k=top_k
         )
 
-        return results
+        # Filter results using the relevance threshold.
+        relevant_results = [
+            result
+            for result in results
+            if result["score"] >= self.relevance_threshold
+        ]
 
-
-if __name__ == "__main__":
-
-    from src.embeddings.embedding_model import EmbeddingGenerator
-
-    print("Loading embedding model...")
-
-    embedding_generator = EmbeddingGenerator()
-
-    print("Loading FAISS database...")
-
-    vector_store = FAISSVectorStore.load("artifacts/vectorstore")
-
-    retriever = ContractRetriever(
-        embedding_generator=embedding_generator,
-        vector_store=vector_store
-    )
-
-    question = "What is the payment deadline?"
-
-    results = retriever.retrieve(
-        query=question,
-        top_k=3
-    )
-
-    print("\nRETRIEVAL RESULTS")
-    print("=" * 60)
-
-    for result in results:
-
-        chunk = result["chunk"]
-
-        print(f"\nSimilarity Score: {result['score']:.4f}")
-        print(f"Source: {chunk['source']}")
-
-        if "page" in chunk:
-            print(f"Page: {chunk['page']}")
-
-        if "paragraph" in chunk:
-            print(f"Paragraph: {chunk['paragraph']}")
-
-        print(f"Retrieved Text: {chunk['text']}")
-        print("-" * 60)
+        return relevant_results
