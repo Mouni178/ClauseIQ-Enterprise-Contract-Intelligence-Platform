@@ -28,6 +28,8 @@ class GeminiLLM:
             "gemini-3.8-flash"
         )
 
+        print("Gemini model selected:", self.model_name)
+
         self.client = genai.Client(api_key=api_key)
 
     def generate_answer(
@@ -35,9 +37,6 @@ class GeminiLLM:
         question: str,
         retrieved_results: list[dict]
     ) -> str:
-        """
-        Generate an answer grounded in retrieved contract context.
-        """
 
         if not isinstance(question, str):
             raise TypeError("Question must be a string.")

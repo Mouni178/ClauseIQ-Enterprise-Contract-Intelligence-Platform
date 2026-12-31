@@ -1,4 +1,3 @@
-
 from src.retrieval.retriever import ContractRetriever
 from src.generation.llm import GeminiLLM
 
