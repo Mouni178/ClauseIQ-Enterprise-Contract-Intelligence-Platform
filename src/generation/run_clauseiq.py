@@ -2,7 +2,11 @@ from pathlib import Path
 
 from src.embeddings.embedding_model import EmbeddingGenerator
 from src.vectorstore.faiss_store import FAISSVectorStore
+
 from src.retrieval.retriever import ContractRetriever
+from src.retrieval.cross_encoder_reranker import CrossEncoderReranker
+from src.retrieval.advanced_retriever import AdvancedContractRetriever
+
 from src.generation.llm import GeminiLLM
 from src.generation.rag_pipeline import RAGPipeline
 
@@ -24,7 +28,7 @@ def load_rag_pipeline():
 
     print("\nLoading ClauseIQ components...")
 
-    # Load saved FAISS vector store
+    # Load FAISS vector store
     vector_store = FAISSVectorStore.load(str(VECTORSTORE_DIR))
     print("FAISS vector store loaded.")
 
@@ -32,30 +36,42 @@ def load_rag_pipeline():
     embedding_generator = EmbeddingGenerator()
     print("Embedding model initialised.")
 
-    # Initialise retriever
-    retriever = ContractRetriever(
+    # Initialise semantic retriever
+    base_retriever = ContractRetriever(
         embedding_generator=embedding_generator,
         vector_store=vector_store
     )
-    print("Contract retriever initialised.")
+    print("Semantic retriever initialised.")
+
+    # Initialise Cross-Encoder
+    reranker = CrossEncoderReranker()
+    print("Cross-Encoder reranker initialised.")
+
+    # Initialise advanced retriever
+    advanced_retriever = AdvancedContractRetriever(
+        base_retriever=base_retriever,
+        reranker=reranker,
+        relevance_threshold=-5.0
+    )
+    print("Advanced contract retriever initialised.")
 
     # Initialise Gemini LLM
     llm = GeminiLLM()
     print("Gemini LLM initialised.")
 
-    # Create RAG pipeline
+    # Create RAG pipeline using advanced retrieval
     rag_pipeline = RAGPipeline(
-        retriever=retriever,
+        retriever=advanced_retriever,
         llm=llm
     )
 
-    print("\nClauseIQ RAG pipeline is ready!")
+    print("\nClauseIQ Advanced RAG pipeline is ready!")
 
     return rag_pipeline
 
 
 def display_answer(result):
-    """Display the generated answer and its source references."""
+    """Display generated answers and source references."""
 
     print("\n" + "=" * 65)
     print("CLAUSEIQ - CONTRACT INTELLIGENCE")
@@ -75,10 +91,16 @@ def display_answer(result):
 
     if not sources:
         print("No source references available.")
+
     else:
         for index, source in enumerate(sources, start=1):
+
             print(f"\nSource {index}")
-            print(f"Document: {source.get('file', 'Unknown')}")
+
+            print(
+                f"Document: "
+                f"{source.get('file', 'Unknown')}"
+            )
 
             if source.get("page") is not None:
                 print(f"Page: {source['page']}")
@@ -99,6 +121,7 @@ def display_answer(result):
 
 
 def main():
+
     try:
         rag_pipeline = load_rag_pipeline()
 
@@ -110,6 +133,7 @@ def main():
     print("Type 'exit' to close ClauseIQ.")
 
     while True:
+
         question = input("\nYour question: ").strip()
 
         if question.lower() == "exit":
@@ -121,6 +145,7 @@ def main():
             continue
 
         try:
+
             result = rag_pipeline.ask(
                 question=question,
                 top_k=5
