@@ -1,17 +1,15 @@
 import logging
 import os
 import tempfile
-from contextlib import asynccontextmanager
+
 from pathlib import Path
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
 
 from src.ingestion.process_document import process_document
 from src.generation.llm import GeminiLLM
 from src.generation.rag_pipeline import RAGPipeline
-
-from src.retrieval.search_contract import load_retriever
 
 from src.analysis.contract_summarizer import ContractSummarizer
 from src.analysis.clause_extractor import ContractClauseExtractor
@@ -19,12 +17,22 @@ from src.analysis.risk_analyzer import ContractRiskAnalyzer
 from src.analysis.contract_comparator import ContractComparator
 
 
+# ==========================================
+# CONFIGURATION
+# ==========================================
+
 logging.basicConfig(level=logging.INFO)
 
 logger = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx"}
 
+MAX_FILE_SIZE = 10 * 1024 * 1024
+
+
+# ==========================================
+# APPLICATION LIFESPAN
+# ==========================================
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -33,12 +41,17 @@ async def lifespan(app: FastAPI):
 
     app.state.llm = GeminiLLM()
 
+    logger.info("Gemini client initialized.")
     logger.info("ClauseIQ API initialized.")
 
     yield
 
     logger.info("Shutting down ClauseIQ API.")
 
+
+# ==========================================
+# FASTAPI APPLICATION
+# ==========================================
 
 app = FastAPI(
     title="ClauseIQ API",
@@ -51,9 +64,9 @@ app = FastAPI(
 )
 
 
-# --------------------------------------------------
-# HELPER FUNCTIONS
-# --------------------------------------------------
+# ==========================================
+# DOCUMENT EXTRACTION
+# ==========================================
 
 async def extract_contract_text(file: UploadFile) -> str:
 
@@ -62,6 +75,7 @@ async def extract_contract_text(file: UploadFile) -> str:
     extension = Path(filename).suffix.lower()
 
     if extension not in ALLOWED_EXTENSIONS:
+
         raise HTTPException(
             status_code=400,
             detail="Only PDF and DOCX files are supported."
@@ -70,12 +84,14 @@ async def extract_contract_text(file: UploadFile) -> str:
     content = await file.read()
 
     if not content:
+
         raise HTTPException(
             status_code=400,
             detail="Uploaded file is empty."
         )
 
-    if len(content) > 10 * 1024 * 1024:
+    if len(content) > MAX_FILE_SIZE:
+
         raise HTTPException(
             status_code=413,
             detail="File size exceeds the 10 MB limit."
@@ -96,6 +112,7 @@ async def extract_contract_text(file: UploadFile) -> str:
         records = process_document(temp_path)
 
         if not records:
+
             raise HTTPException(
                 status_code=422,
                 detail="No readable contract content found."
@@ -108,6 +125,7 @@ async def extract_contract_text(file: UploadFile) -> str:
         )
 
         if not contract_text.strip():
+
             raise HTTPException(
                 status_code=422,
                 detail="Contract contains no readable text."
@@ -133,11 +151,16 @@ async def extract_contract_text(file: UploadFile) -> str:
             os.remove(temp_path)
 
 
+# ==========================================
+# GEMINI CLIENT
+# ==========================================
+
 def get_llm():
 
     llm = getattr(app.state, "llm", None)
 
     if llm is None:
+
         raise HTTPException(
             status_code=503,
             detail="LLM service is not initialized."
@@ -146,9 +169,9 @@ def get_llm():
     return llm
 
 
-# --------------------------------------------------
-# ROOT ENDPOINT
-# --------------------------------------------------
+# ==========================================
+# ROOT
+# ==========================================
 
 @app.get("/")
 def root():
@@ -161,9 +184,9 @@ def root():
     }
 
 
-# --------------------------------------------------
-# HEALTH ENDPOINT
-# --------------------------------------------------
+# ==========================================
+# HEALTH CHECK
+# ==========================================
 
 @app.get("/health")
 def health():
@@ -174,9 +197,9 @@ def health():
     }
 
 
-# --------------------------------------------------
-# ASK QUESTIONS - RAG
-# --------------------------------------------------
+# ==========================================
+# ASK CONTRACT QUESTIONS - RAG
+# ==========================================
 
 @app.post("/ask")
 async def ask_contract_question(
@@ -184,51 +207,104 @@ async def ask_contract_question(
     file: UploadFile = File(...)
 ):
 
+    if not question.strip():
+
+        raise HTTPException(
+            status_code=400,
+            detail="Question cannot be empty."
+        )
+
     contract_text = await extract_contract_text(file)
 
     llm = get_llm()
 
     try:
 
-        retriever = load_retriever()
+        logger.info("Starting contract question answering.")
+
+        from src.preprocessing.chunking import create_chunks
+        from src.embeddings.embedding_model import EmbeddingGenerator
+        from src.vectorstore.faiss_store import FAISSVectorStore
+        from src.retrieval.retriever import ContractRetriever
+
+        # Step 1: Prepare document records
+
+        records = [
+            {
+                "text": contract_text,
+                "source": file.filename or "uploaded_contract",
+                "page": None,
+                "file_type": Path(
+                    file.filename or ""
+                ).suffix.lower().lstrip(".")
+            }
+        ]
+
+        logger.info("Document records prepared.")
+
+        # Step 2: Chunk the contract
+
+        chunks = create_chunks(records)
+
+        if not chunks:
+
+            raise ValueError("No document chunks generated.")
+
+        logger.info("Generated %s chunks.", len(chunks))
+
+        # Step 3: Generate embeddings
+
+        embedding_generator = EmbeddingGenerator()
+
+        embeddings = embedding_generator.generate_embeddings(
+            chunks
+        )
+
+        if embeddings is None or len(embeddings) == 0:
+
+            raise ValueError("Embedding generation failed.")
+
+        logger.info(
+            "Embedding generation successful. Shape: %s",
+            embeddings.shape
+        )
+
+        # Step 4: Create FAISS vector store
+
+        vector_store = FAISSVectorStore(
+            dimension=embeddings.shape[1]
+        )
+
+        vector_store.add_embeddings(
+            embeddings,
+            chunks
+        )
+
+        logger.info("FAISS vector store created.")
+
+        # Step 5: Create retriever
+
+        retriever = ContractRetriever(
+            embedding_generator=embedding_generator,
+            vector_store=vector_store
+        )
+
+        logger.info("Contract retriever initialized.")
+
+        # Step 6: Create RAG pipeline
 
         pipeline = RAGPipeline(
             retriever=retriever,
             llm=llm
         )
 
-        # Build a temporary index for the uploaded document
-        from src.preprocessing.chunking import create_chunks
-        from src.embeddings.embedding_model import EmbeddingGenerator
-        from src.vectorstore.faiss_store import FAISSVectorStore
-        from src.retrieval.retriever import ContractRetriever
+        logger.info("RAG pipeline initialized.")
 
-        records = [{
-            "text": contract_text,
-            "source": file.filename,
-            "page": None
-        }]
-
-        chunks = create_chunks(records)
-
-        embedding_generator = EmbeddingGenerator()
-
-        embeddings = embedding_generator.generate_embeddings(chunks)
-
-        vector_store = FAISSVectorStore(
-            dimension=embeddings.shape[1]
-        )
-
-        vector_store.add_embeddings(embeddings, chunks)
-
-        contract_retriever = ContractRetriever(vector_store)
-
-        pipeline = RAGPipeline(
-            retriever=contract_retriever,
-            llm=llm
-        )
+        # Step 7: Generate answer
 
         result = pipeline.ask(question)
+
+        logger.info("Question answered successfully.")
 
         return result
 
@@ -239,18 +315,24 @@ async def ask_contract_question(
 
         logger.exception("Question answering failed.")
 
+        # TEMPORARY DEBUGGING RESPONSE
         raise HTTPException(
             status_code=500,
-            detail="Could not answer the contract question."
+            detail=(
+                f"DEBUG ERROR: "
+                f"{type(error).__name__}: {str(error)}"
+            )
         ) from error
 
 
-# --------------------------------------------------
+# ==========================================
 # CONTRACT SUMMARIZATION
-# --------------------------------------------------
+# ==========================================
 
 @app.post("/summarize")
-async def summarize_contract(file: UploadFile = File(...)):
+async def summarize_contract(
+    file: UploadFile = File(...)
+):
 
     contract_text = await extract_contract_text(file)
 
@@ -280,12 +362,14 @@ async def summarize_contract(file: UploadFile = File(...)):
         ) from error
 
 
-# --------------------------------------------------
+# ==========================================
 # CLAUSE EXTRACTION
-# --------------------------------------------------
+# ==========================================
 
 @app.post("/extract-clauses")
-async def extract_clauses(file: UploadFile = File(...)):
+async def extract_clauses(
+    file: UploadFile = File(...)
+):
 
     contract_text = await extract_contract_text(file)
 
@@ -295,7 +379,9 @@ async def extract_clauses(file: UploadFile = File(...)):
 
         extractor = ContractClauseExtractor(llm)
 
-        result = extractor.extract_clauses(contract_text)
+        result = extractor.extract_clauses(
+            contract_text
+        )
 
         return {
             "filename": file.filename,
@@ -312,12 +398,14 @@ async def extract_clauses(file: UploadFile = File(...)):
         ) from error
 
 
-# --------------------------------------------------
+# ==========================================
 # CONTRACT RISK ANALYSIS
-# --------------------------------------------------
+# ==========================================
 
 @app.post("/analyze-risks")
-async def analyze_contract_risks(file: UploadFile = File(...)):
+async def analyze_contract_risks(
+    file: UploadFile = File(...)
+):
 
     contract_text = await extract_contract_text(file)
 
@@ -327,7 +415,9 @@ async def analyze_contract_risks(file: UploadFile = File(...)):
 
         analyzer = ContractRiskAnalyzer(llm)
 
-        result = analyzer.analyze_risks(contract_text)
+        result = analyzer.analyze_risks(
+            contract_text
+        )
 
         return {
             "filename": file.filename,
@@ -344,9 +434,9 @@ async def analyze_contract_risks(file: UploadFile = File(...)):
         ) from error
 
 
-# --------------------------------------------------
+# ==========================================
 # CONTRACT COMPARISON
-# --------------------------------------------------
+# ==========================================
 
 @app.post("/compare")
 async def compare_contracts(
