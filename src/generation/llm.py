@@ -62,10 +62,15 @@ class GeminiLLM:
         system_instruction: str,
         temperature: float = 0.2
     ):
+        
         """
         Generate content with retry handling for temporary failures.
         """
-
+        if not hasattr(self, "max_retries"):
+            self.max_retries = 3
+        
+        if not hasattr(self, "initial_retry_delay"):
+            self.initial_retry_delay = 2
         for attempt in range(self.max_retries):
 
             try:
